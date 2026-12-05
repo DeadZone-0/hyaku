@@ -87,7 +87,11 @@ async fn main() {
     let address = listener.local_addr().expect("read server address");
 
     let world_seed = 42424242;
-    let saved = if let Some(value) = std::env::var_os("HYAKU_RAID_TEST_FLOOR") {
+    let saved = if std::env::var_os("HYAKU_EXPLORE").is_some_and(|value| value == "1") {
+        assert!(address.ip().is_loopback(), "explorer only listens on loopback");
+        assert!(std::env::var_os("HYAKU_TRUSTED_PROXY").is_none(), "explorer cannot use a proxy");
+        ServerState::explorer(world_seed)
+    } else if let Some(value) = std::env::var_os("HYAKU_RAID_TEST_FLOOR") {
         assert!(address.ip().is_loopback(), "raid practice only listens on loopback");
         let floor = value.to_str()
             .and_then(|value| value.parse::<u32>().ok())

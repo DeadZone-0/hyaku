@@ -32,6 +32,15 @@ cargo run -p hyaku-client -- --local-server
 
 The server shuts down when you quit, and its save is temporary. For a world you can come back to, run `cargo run -p hyaku-server` in one terminal and `cargo run -p hyaku-client -- --local` in another.
 
+### Floor explorer
+
+~~~sh
+cargo build --workspace
+cargo run -p hyaku-client -- --explore
+~~~
+
+Press `F6`, type a floor from 1 to 100, and press Enter. Page Up goes up one floor and Page Down goes down one. You arrive at the new floor's spawn with full health and gear for that floor. This mode only runs on your machine and keeps its progress in memory.
+
 ### Solo Gatekeeper practice
 
 ~~~sh

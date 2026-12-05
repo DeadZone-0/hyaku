@@ -14,7 +14,7 @@ pub struct LocalServer {
 }
 
 impl LocalServer {
-    pub async fn start(raid_floor: Option<u32>) -> io::Result<Self> {
+    pub async fn start(raid_floor: Option<u32>, explore: bool) -> io::Result<Self> {
         let client = std::env::current_exe()?;
         let executable = ["hyaku-local-server", "hyaku-server"]
             .into_iter()
@@ -28,7 +28,10 @@ impl LocalServer {
         let directory = tempfile::Builder::new().prefix("hyaku-local-").tempdir()?;
         let error_log = directory.path().join("server.log");
         let mut command = Command::new(executable);
-        command.env_remove("HYAKU_RAID_TEST_FLOOR");
+        command.env_remove("HYAKU_RAID_TEST_FLOOR").env_remove("HYAKU_EXPLORE");
+        if explore {
+            command.env("HYAKU_EXPLORE", "1").env_remove("HYAKU_TRUSTED_PROXY");
+        }
         if let Some(floor) = raid_floor {
             command.env("HYAKU_RAID_TEST_FLOOR", floor.to_string());
         }

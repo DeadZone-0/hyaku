@@ -601,6 +601,7 @@ pub struct ServerState {
     resume_ids: HashMap<String, String>,
     demo_spawns: Option<[Position; 2]>,
     raid_start_floor: Option<u32>,
+    explore: bool,
 }
 
 impl ServerState {
@@ -626,6 +627,7 @@ impl ServerState {
             resume_ids: HashMap::new(),
             demo_spawns: None,
             raid_start_floor: None,
+            explore: false,
         };
         state.get_or_create_floor(1);
         state
@@ -638,6 +640,35 @@ impl ServerState {
         let mut state = Self::with_database(db, seed);
         state.raid_start_floor = Some(floor);
         state
+    }
+
+    pub fn explorer(seed: u64) -> Self {
+        let mut state = Self::new(seed);
+        state.explore = true;
+        state
+    }
+
+    fn explore_floor(&mut self, player_id: &str, floor: u32) {
+        if !self.explore || !(1..=100).contains(&floor) {
+            return;
+        }
+        let Some(current) = self.client_floors.get(player_id).copied() else { return };
+        let Some(previous) = self.floors.get_mut(&current).and_then(|f| f.remove_player(player_id)) else {
+            return;
+        };
+        let destination = self.get_or_create_floor(floor);
+        let mut player = PlayerState::new(previous.id, previous.username, previous.class_idx, destination.map.spawn_pos, floor);
+        player.set_temper((floor / 10).saturating_sub(1).min(8) as u8);
+        player.shards = player.temper_cost().unwrap_or_default();
+        destination.add_player(player);
+        self.client_floors.insert(player_id.to_owned(), floor);
+        if let Some(tx) = self.clients.get(player_id) {
+            tx.send(ServerPacket::FloorTransition {
+                floor,
+                map_seed: self.world_seed,
+                message: format!("Explorer · Floor {floor}"),
+            });
+        }
     }
 
     pub fn enable_demo_lobby(&mut self) {
@@ -947,7 +978,7 @@ impl ServerState {
                         player_id: player_id.to_string(),
                         floor: start_floor,
                         map_seed: world_seed,
-                        skip_prologue: saved.is_some() || demo_spawns.is_some(),
+                        skip_prologue: self.explore || saved.is_some() || demo_spawns.is_some(),
                     });
                     tx.send(self.hall_of_fame_packet());
                 }
@@ -1573,6 +1604,8 @@ impl ServerState {
             ClientPacket::LightCampfire => self.light_campfire(player_id),
             ClientPacket::CarveFloor { message } => self.carve(player_id, &message),
             ClientPacket::UpvoteCarving { pos } => self.upvote(player_id, pos),
+
+            ClientPacket::ExploreFloor { floor } => self.explore_floor(player_id, floor),
 
             ClientPacket::AscendStairs => {
                 if let Some(&current_floor) = self.client_floors.get(player_id) {

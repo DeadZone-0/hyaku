@@ -46,6 +46,7 @@ pub enum ClientPacket {
         pos: Position,
     },
     AscendStairs,
+    ExploreFloor { floor: u32 },
     Respawn,
     ReviveAlly {
         target_id: String,

@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub(crate) mod prologue;
 mod ending;
 mod raid_art;
+pub(crate) mod scenery;
+pub(crate) mod terrain;
 use raid_art::{mirror_wing, raid_sprite, raid_wings};
 pub(crate) use ending::ENDING_DURATION;
 
@@ -627,6 +629,9 @@ fn render_game_screen(frame: &mut Frame, app: &mut AppState) {
     render_camera_viewport(frame, app, middle_layout[0]);
     render_sidebar(frame, app, middle_layout[1]);
     render_bottom_hud(frame, app, deck_layout[3]);
+    if !app.lore_open && app.floor_input.is_none() && app.input_mode == InputMode::Normal {
+        render_stratum_crossing(frame, app, middle_layout[0]);
+    }
 
     // Slain adventurer overlay
     if app.my_player().map_or(false, |p| !p.is_alive()) {
@@ -646,6 +651,51 @@ fn render_game_screen(frame: &mut Frame, app: &mut AppState) {
         && app.my_player().is_some_and(hyaku_protocol::PlayerState::is_alive)
     {
         render_result(frame, area, false);
+    }
+    if let Some(input) = &app.floor_input {
+        let popup = area.centered(Constraint::Length(36), Constraint::Length(6));
+        frame.render_widget(Clear, popup);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::raw("Floor 1–100"),
+                Line::styled(format!("{input}_"), Style::default().fg(BRASS)),
+                Line::raw("[Enter] Go   [Esc] Back"),
+            ]).centered().block(tower_panel().title(" Local explorer ")),
+            popup,
+        );
+    }
+}
+
+fn render_stratum_crossing(frame: &mut Frame, app: &AppState, area: Rect) {
+    let Some(from) = app.stratum_entered_from else { return };
+    let Some(age) = app.floor_entered_at.map(|at| at.elapsed().as_millis()) else { return };
+    if age >= 2200 || area.width < 18 || area.height < 6 {
+        return;
+    }
+
+    let into = get_stratum_palette(app.current_floor.clamp(1, 100) as u8);
+    let from = get_stratum_palette(from.clamp(1, 100) as u8);
+    let name = stratum_name(into).to_ascii_uppercase();
+    let width = area.width.saturating_sub(2).min((name.len() as u16 + 12).max(24));
+    let band = Rect::new(area.x + (area.width - width) / 2, area.y + 2, width, 3);
+    let fade = ((2200 - age) * 100 / 500).min(100) as u16;
+    let color = terrain::wash(into.accent_color, fade);
+    let background = terrain::wash(from.wall_color, fade / 9);
+    frame.render_widget(Clear, band);
+    frame.render_widget(Block::default().style(Style::default().bg(background)), band);
+
+    let span = (u128::from(width - 2) * age.min(300) / 300) as u16;
+    let rail = "─".repeat(span as usize);
+    let x = band.x + (width - span) / 2;
+    let trim = Style::default().fg(terrain::wash(into.accent_color, fade * 2 / 3));
+    let buf = frame.buffer_mut();
+    buf.set_string(x, band.y, &rail, trim);
+    buf.set_string(x, band.y + 2, &rail, trim);
+    if age >= 140 {
+        frame.render_widget(
+            Paragraph::new(name).centered().style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Rect::new(band.x, band.y + 1, band.width, 1),
+        );
     }
 }
 
@@ -928,6 +978,7 @@ fn render_top_status_bar(frame: &mut Frame, app: &AppState, area: Rect) {
         .split(inner);
 
     // Left: Floor & Stratum Name
+    let biome = stratum_name(palette);
     let floor_line = Line::from(vec![
         Span::styled(
             " ◇ ",
@@ -943,7 +994,13 @@ fn render_top_status_bar(frame: &mut Frame, app: &AppState, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("[ {} ]", palette.name),
+            if usize::from(cols[0].width) >= biome.len() + 13 {
+                format!("· {biome}")
+            } else if cols[0].width >= 23 {
+                format!("· Stratum {}", palette.stratum_idx)
+            } else {
+                String::new()
+            },
             Style::default()
                 .fg(palette.accent_color)
                 .add_modifier(Modifier::BOLD),
@@ -964,7 +1021,9 @@ fn render_top_status_bar(frame: &mut Frame, app: &AppState, area: Rect) {
     } else if raid {
         if stairs_unlocked { "Raid cleared".to_string() } else { "Slay the boss".to_string() }
     } else if shrine_goal == 0 || stairs_unlocked {
-        format!("Shrine [百]: UNLOCKED ({}/{} Shards)", shrine_cur, shrine_goal)
+        "Shrine open".to_string()
+    } else if cols[1].width < 37 {
+        format!("Shrine {shrine_cur}/{shrine_goal}")
     } else {
         format!("Shrine [百]: {}/{} [{} {}m] (Bank: {})", shrine_cur, shrine_goal, shrine_compass, shrine_dist, tower_bank)
     };
@@ -979,51 +1038,27 @@ fn render_top_status_bar(frame: &mut Frame, app: &AppState, area: Rect) {
         .label(gauge_label);
     frame.render_widget(shrine_gauge, cols[1]);
 
-    // Right: Online Climber Count & Gate/Stairs status
-    let status_line = Line::from(vec![
-        Span::raw("Climbers: "),
-        Span::styled(
-            format!("{}", climbers_count),
-            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" | Gate: "),
-        if is_gate_locked {
-            Span::styled(
-                "[SEALED] ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::styled(
-                "[OPEN] ",
-                Style::default()
-                    .fg(Color::Rgb(80, 255, 160))
-                    .add_modifier(Modifier::BOLD),
-            )
-        },
-        Span::raw("Stairs: "),
-        if !stairs_unlocked {
-            Span::styled(
-                "[SEALED] ",
-                Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::styled(
-                "[OPEN] ",
-                Style::default()
-                    .fg(Color::Rgb(80, 255, 160))
-                    .add_modifier(Modifier::BOLD),
-            )
-        },
-        Span::styled(
-            if !raid && !stairs_unlocked && !is_gate_locked {
-                // Gate is opened, guide player directly to the Shrine to unseal the stairs!
-                format!("Shrine:[{} {}m]", shrine_compass, shrine_dist)
-            } else {
-                format!("Stairs:[{} {}m]", stairs_compass, stairs_dist)
-            },
-            Style::default().fg(Color::Rgb(80, 255, 180)),
-        ),
-    ]);
+    let (icon, distance, destination) = if !raid && !stairs_unlocked && !is_gate_locked {
+        (shrine_compass, shrine_dist, "Shrine")
+    } else {
+        (stairs_compass, stairs_dist, "Stairs")
+    };
+    let mut status = Vec::new();
+    if cols[2].width >= 40 {
+        status.push(Span::raw(format!("{climbers_count} climbers  ·  ")));
+    }
+    if cols[2].width >= 25 {
+        let gate = if is_gate_locked { "Gate shut" } else { "Gate open" };
+        status.push(Span::styled(
+            format!("{gate}  ·  "),
+            Style::default().fg(if is_gate_locked { Color::LightRed } else { BRASS }),
+        ));
+    }
+    status.push(Span::styled(
+        format!("{destination} {icon}{distance}"),
+        Style::default().fg(if stairs_unlocked { BRASS } else { Color::LightRed }),
+    ));
+    let status_line = Line::from(status);
     frame.render_widget(
         Paragraph::new(status_line).alignment(Alignment::Right),
         cols[2],
@@ -1084,8 +1119,8 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
         ""
     };
 
-    let biome = palette.name.split_once(": ").map_or(palette.name, |(_, name)| name);
-    let map_block = tower_panel()
+    let biome = stratum_name(palette);
+    let mut map_block = tower_panel()
         .title(format!(" F{} / {} {} ", app.current_floor, biome, title_badge))
         .border_style(Style::default().fg(border_color).add_modifier(
             if app.screen_flash.is_some() {
@@ -1095,6 +1130,9 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
             },
         ));
 
+    if let Some(label) = map_caption(app) {
+        map_block = map_block.title_bottom(label);
+    }
     let inner_area = map_block.inner(area);
     frame.render_widget(map_block, area);
 
@@ -1132,6 +1170,16 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
 
     // 1. Render base map tiles
     if let Some(map) = &app.current_map {
+        let destination = next_stratum(app.current_floor);
+        let open_crossing = destination.is_some() && app.tick_state.as_ref().is_some_and(|state| {
+            state.floor == map.floor && state.stairs_unlocked && map.gates.iter().all(|&(_, pos)| {
+                state.tiles_override.iter().any(|&(tile_pos, tile)| {
+                    tile_pos == pos && matches!(tile, Tile::Gate { open: true, .. })
+                })
+            })
+        });
+        let road_color = destination.unwrap_or(palette);
+        let sweep = (frame.count() / 7) % (app.stair_road.len() + 9);
         for sy in 0..inner_h {
             for sx in 0..inner_w {
                 let wx = sx + app.camera_offset.0;
@@ -1147,19 +1195,34 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
                     let near_stairs =
                         stairs_pos.map_or(false, |stp| pos.chebyshev_distance(stp) <= 1);
 
-                    let (ch, style) = tile_to_glyph_and_style(
-                        tile,
-                        tick_counter,
-                        pos,
-                        &palette,
-                        near_campfire,
-                        near_shrine,
-                        near_stairs,
-                    );
-                    grid[sy as usize][sx as usize] = (ch, style);
+                    grid[sy as usize][sx as usize] = if tile == Tile::Wall {
+                        terrain::wall(map, pos, &palette)
+                    } else if tile == Tile::StairsUp && open_crossing {
+                        let light = if sweep >= app.stair_road.len().saturating_sub(1) { 100 } else { 68 };
+                        ('▲', Style::default().fg(terrain::wash(road_color.accent_color, light))
+                            .bg(terrain::wash(road_color.accent_color, light / 3))
+                            .add_modifier(Modifier::BOLD))
+                    } else {
+                        tile_to_glyph_and_style(tile, tick_counter, pos, &palette, near_campfire, near_shrine, near_stairs)
+                    };
                 }
             }
         }
+        for (index, pair) in app.stair_road.windows(2).enumerate() {
+            let pos = pair[0];
+            if map.get_tile(pos) != Some(Tile::Floor) { continue; }
+            let (x, y) = app.world_to_screen(pos);
+            if let Some(cell) = grid.get_mut(y as usize).and_then(|row| row.get_mut(x as usize)) {
+                let previous = index.checked_sub(1).map(|i| app.stair_road[i]);
+                let light = if open_crossing && sweep >= index {
+                    1 + 3usize.saturating_sub(sweep - index) as u16
+                } else {
+                    u16::from(destination.is_none() || open_crossing)
+                };
+                *cell = terrain::road_ink(&road_color, previous, pos, pair[1], light);
+            }
+        }
+        scenery::paint(app, frame.count(), &mut grid);
     }
 
     // 2. Render dynamic tile overrides (bridges, active plates, open gates, campfires)
@@ -1426,7 +1489,6 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
         }
 
         // 6. Render other players & local player with @username tags and temporary speech bubbles
-        let raid_in_progress = tick.enemies.iter().any(|enemy| enemy.raid_boss.is_some() && enemy.is_alive());
         for player in &tick.players {
             let (sx, sy) = app.world_to_screen(player.pos);
             let is_me = app.my_player_id.as_deref() == Some(&player.id);
@@ -1481,7 +1543,7 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
                 let tag_start_x = (sx - tag_len / 2).max(0);
                 let tag_y = sy - 1;
 
-                if !(is_me && raid_in_progress) && tag_y >= 0 && tag_y < inner_h {
+                if !is_me && tag_y >= 0 && tag_y < inner_h {
                     for (idx, ch) in tag.chars().enumerate() {
                         let cur_x = tag_start_x + idx as i32;
                         if cur_x >= 0 && cur_x < inner_w {
@@ -1561,14 +1623,15 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
             }
 
             if !has_target {
-                let (x, y) = app.world_to_screen(me.pos.step(app.last_dir));
-                if (0..inner_w).contains(&x) && (0..inner_h).contains(&y) {
+                let ahead = me.pos.step(app.last_dir);
+                let (x, y) = app.world_to_screen(ahead);
+                if (0..inner_w).contains(&x) && (0..inner_h).contains(&y)
+                    && app.current_map.as_ref().and_then(|map| map.get_tile(ahead)) == Some(Tile::Floor)
+                    && !tick.tiles_override.iter().any(|(pos, _)| *pos == ahead)
+                {
                     let cell = &mut grid[y as usize][x as usize];
-                    if !matches!(cell.0, '#' | '+' | '▲' | '♨' | '☼' | '✉') {
-                        *cell = (
-                            app.last_dir.arrow_glyph(),
-                            Style::default().fg(Color::Black).bg(BRASS).add_modifier(Modifier::BOLD),
-                        );
+                    if matches!(cell.0, ' ' | '·') {
+                        *cell = (app.last_dir.arrow_glyph(), cell.1.fg(BRASS));
                     }
                 }
             }
@@ -1638,6 +1701,25 @@ fn render_camera_viewport(frame: &mut Frame, app: &mut AppState, area: Rect) {
     }
 }
 
+fn stratum_name(palette: StratumPalette) -> &'static str {
+    palette.name.split_once(": ").map_or(palette.name, |(_, name)| name)
+}
+
+fn next_stratum(floor: u32) -> Option<StratumPalette> {
+    (floor > 0 && floor < 100 && floor % 10 == 0)
+        .then(|| get_stratum_palette((floor + 1) as u8))
+}
+
+fn map_caption(app: &AppState) -> Option<String> {
+    if let Some(fixture) = scenery::nearby(app) {
+        return Some(fixture.label(app));
+    }
+    let next = next_stratum(app.current_floor)?;
+    let (map, player) = app.current_map.as_ref().zip(app.my_player())?;
+    (player.pos.manhattan_distance(map.stairs_pos) <= 8 || app.stair_road.contains(&player.pos))
+        .then(|| format!(" To {} ", stratum_name(next)))
+}
+
 fn tile_to_glyph_and_style(
     tile: Tile,
     tick: u64,
@@ -1649,88 +1731,7 @@ fn tile_to_glyph_and_style(
 ) -> (char, Style) {
     match tile {
         Tile::Wall => ('#', Style::default().fg(palette.wall_color).bg(Color::Rgb(22, 26, 35))),
-        Tile::Floor => {
-            if near_campfire {
-                let ember_step = (tick / 2) as i32;
-                let spark = ((pos.x * 11).wrapping_add(pos.y * 19).wrapping_add(ember_step)).rem_euclid(9);
-                if spark == 0 {
-                    (
-                        '⠂',
-                        Style::default()
-                            .fg(Color::Rgb(255, 185, 50))
-                            .bg(Color::Rgb(48, 22, 10))
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else if spark == 1 {
-                    (
-                        '⠄',
-                        Style::default()
-                            .fg(Color::Rgb(255, 140, 30))
-                            .bg(Color::Rgb(48, 22, 10)),
-                    )
-                } else {
-                    (
-                        '·',
-                        Style::default()
-                            .fg(Color::Rgb(220, 140, 70))
-                            .bg(Color::Rgb(42, 20, 10)),
-                    )
-                }
-            } else if near_shrine {
-                let ether_step = (tick / 2) as i32;
-                let mote = ((pos.x * 13).wrapping_add(pos.y * 7).wrapping_add(ether_step)).rem_euclid(8);
-                if mote == 0 {
-                    (
-                        '⠁',
-                        Style::default()
-                            .fg(Color::Rgb(120, 245, 255))
-                            .bg(Color::Rgb(15, 38, 52))
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else if mote == 1 {
-                    (
-                        '⠐',
-                        Style::default()
-                            .fg(Color::Rgb(90, 220, 245))
-                            .bg(Color::Rgb(15, 38, 52)),
-                    )
-                } else {
-                    (
-                        '·',
-                        Style::default()
-                            .fg(Color::Rgb(100, 210, 235))
-                            .bg(Color::Rgb(12, 32, 45)),
-                    )
-                }
-            } else if near_stairs {
-                let aura_step = (tick / 3) as i32;
-                let beam = ((pos.x * 5).wrapping_add(pos.y * 7).wrapping_add(aura_step)).rem_euclid(7);
-                if beam == 0 {
-                    (
-                        '·',
-                        Style::default()
-                            .fg(Color::Rgb(130, 255, 190))
-                            .bg(Color::Rgb(18, 48, 32)),
-                    )
-                } else {
-                    (
-                        '·',
-                        Style::default()
-                            .fg(Color::Rgb(100, 230, 160))
-                            .bg(Color::Rgb(15, 42, 28)),
-                    )
-                }
-            } else {
-                let hash = ((pos.x.wrapping_mul(37) ^ pos.y.wrapping_mul(17)).wrapping_abs()) as usize;
-                let (ch, col) = match hash % 10 {
-                    0 => (',', palette.floor_secondary),
-                    1 => ('.', palette.floor_tertiary),
-                    2..=5 => ('·', palette.floor_primary),
-                    _ => (' ', palette.floor_primary),
-                };
-                (ch, Style::default().fg(col).bg(DUSK))
-            }
-        }
+        Tile::Floor => terrain::floor(pos, tick, palette, near_campfire, near_shrine, near_stairs),
         Tile::Chasm => {
             let wind_step = (tick / 2) as i32;
             let wave = ((pos.x * 7).wrapping_add(pos.y * 13).wrapping_add(wind_step)).rem_euclid(18);
@@ -1876,6 +1877,7 @@ fn render_radar_minimap(frame: &mut Frame, app: &AppState, area: Rect) {
 
     // 1. Draw base map layout onto radar
     if let Some(map) = &app.current_map {
+        let palette = get_stratum_palette(app.current_floor.clamp(1, 100) as u8);
         for ry in 0..rh {
             for rx in 0..rw {
                 let wx = ((rx as f32 / rw as f32) * map_w as f32) as i32;
@@ -1884,8 +1886,9 @@ fn render_radar_minimap(frame: &mut Frame, app: &AppState, area: Rect) {
 
                 if let Some(tile) = map.get_tile(pos) {
                     let (r_ch, r_style) = match tile {
-                        Tile::Wall => ('#', Style::default().fg(Color::DarkGray)),
-                        Tile::Floor => ('·', Style::default().fg(Color::Rgb(40, 48, 65))),
+                        Tile::Wall => ('░', Style::default().fg(terrain::wash(palette.wall_color, 44))
+                            .bg(terrain::wash(palette.wall_color, 30))),
+                        Tile::Floor => (' ', Style::default().bg(terrain::wash(palette.floor_primary, 9))),
                         Tile::Chasm => (' ', Style::default().bg(Color::Black)),
                         Tile::Bridge => ('═', Style::default().fg(Color::Rgb(180, 120, 60))),
                         Tile::Shrine => (
@@ -2158,7 +2161,7 @@ fn render_tower_comms(frame: &mut Frame, app: &AppState, area: Rect) {
 // 4. Bottom HUD: Local HP bar, Mana bar, Shards held, and keybind hints
 // -------------------------------------------------------------------------
 fn render_bottom_hud(frame: &mut Frame, app: &AppState, area: Rect) {
-    let block = tower_panel().title(" Climber ");
+    let block = tower_panel().title(if app.explore { " Explorer [F6] " } else { " Climber " });
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

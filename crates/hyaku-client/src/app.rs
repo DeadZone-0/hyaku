@@ -81,6 +81,8 @@ pub struct ServerBannerData {
 pub struct AppState {
     pub screen: Screen,
     pub input_mode: InputMode,
+    pub explore: bool,
+    pub floor_input: Option<String>,
     pub username: String,
     pub server_url: String,
     pub class_idx: usize,
@@ -96,11 +98,15 @@ pub struct AppState {
     pub prologue: Option<Prologue>,
     pub respawned_at: Option<Instant>,
     pub floor_entered_at: Option<Instant>,
+    pub stratum_entered_from: Option<u32>,
     pub hud_glow_at: Option<Instant>,
     pub particles: ParticleField,
     pub lore_floor: u32,
     pub world_seed: u64,
     pub current_map: Option<FloorMap>,
+    pub stair_road: Vec<Position>,
+    pub fixture_touch: Option<(Position, Instant)>,
+    pub fixtures: Vec<crate::ui::scenery::Fixture>,
     pub tick_state: Option<TickState>,
     pub chat_input: String,
     pub carving_input: String,
@@ -126,6 +132,8 @@ impl AppState {
         Self {
             screen: Screen::TitleScreen,
             input_mode: InputMode::Normal,
+            explore: false,
+            floor_input: None,
             username,
             server_url,
             class_idx: valid_class,
@@ -141,11 +149,15 @@ impl AppState {
             prologue: None,
             respawned_at: None,
             floor_entered_at: None,
+            stratum_entered_from: None,
             hud_glow_at: None,
             particles: ParticleField::default(),
             lore_floor: 1,
             world_seed: 0,
             current_map: None,
+            stair_road: Vec::new(),
+            fixture_touch: None,
+            fixtures: Vec::new(),
             tick_state: None,
             chat_input: String::new(),
             carving_input: String::new(),
@@ -464,6 +476,12 @@ impl AppState {
             return;
         }
         self.respawned_at = None;
+
+        if self.explore && self.input_mode == InputMode::Normal && !self.lore_open
+            && self.handle_explorer_key(key)
+        {
+            return;
+        }
 
         if self.lore_open {
             self.lore_floor = match key {
@@ -909,6 +927,8 @@ impl AppState {
                     } else {
                         self.queue_packet(ClientPacket::AscendStairs);
                     }
+                } else if let Some(fixture) = crate::ui::scenery::nearby(self) {
+                    self.fixture_touch = Some((fixture.anchor, Instant::now()));
                 } else {
                     self.announcement = Some(
                         "Stand near the Shrine [百] to deposit shards, or stand on the Stairs [▲] to ascend!"
@@ -960,6 +980,51 @@ impl AppState {
         }
     }
 
+    fn handle_explorer_key(&mut self, key: KeyCode) -> bool {
+        if let Some(input) = &mut self.floor_input {
+            match key {
+                KeyCode::Esc | KeyCode::F(6) => self.floor_input = None,
+                KeyCode::Char(digit) if digit.is_ascii_digit() && input.len() < 3 => input.push(digit),
+                KeyCode::Backspace => { input.pop(); }
+                KeyCode::Enter => {
+                    if let Ok(floor @ 1..=100) = input.parse() {
+                        self.floor_input = None;
+                        self.queue_packet(ClientPacket::ExploreFloor { floor });
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let floor = match key {
+            KeyCode::F(6) => {
+                self.floor_input = Some(String::new());
+                return true;
+            }
+            KeyCode::PageUp => (self.current_floor + 1).min(100),
+            KeyCode::PageDown => self.current_floor.saturating_sub(1).max(1),
+            _ => return false,
+        };
+        if floor != self.current_floor {
+            self.queue_packet(ClientPacket::ExploreFloor { floor });
+        }
+        true
+    }
+
+    fn load_floor_map(&mut self, seed: u64, floor: u32) {
+        let map = FloorMap::generate(seed, floor);
+        self.stratum_entered_from = self.current_map.as_ref().map(|map| map.floor)
+            .filter(|&previous| previous.saturating_sub(1) / 10 != floor.saturating_sub(1) / 10);
+        self.stair_road = if floor == 1 || (floor < 100 && floor % 10 == 0) {
+            crate::ui::terrain::stair_road(&map)
+        } else {
+            Vec::new()
+        };
+        self.fixtures = crate::ui::scenery::build(&map, &self.stair_road);
+        self.current_map = Some(map);
+        self.fixture_touch = None;
+    }
+
     pub fn handle_server_packet(&mut self, packet: ServerPacket) {
         match packet {
             ServerPacket::Welcome {
@@ -973,7 +1038,8 @@ impl AppState {
                 self.hud_glow_at = None;
                 self.current_floor = floor;
                 self.world_seed = map_seed;
-                self.current_map = Some(FloorMap::generate(map_seed, floor));
+                self.load_floor_map(map_seed, floor);
+                self.stratum_entered_from = None;
                 self.tick_state = None;
                 self.predicted_pos = None;
                 self.predicted_time = None;
@@ -1001,7 +1067,7 @@ impl AppState {
                     self.particles.clear();
                     self.respawned_at = None;
                     self.current_floor = state.floor;
-                    self.current_map = Some(FloorMap::generate(self.world_seed, state.floor));
+                    self.load_floor_map(self.world_seed, state.floor);
                     self.predicted_pos = None;
                     self.predicted_time = None;
                 }
@@ -1152,7 +1218,12 @@ impl AppState {
                 self.respawned_at = None;
                 self.current_floor = floor;
                 self.world_seed = map_seed;
-                self.current_map = Some(FloorMap::generate(map_seed, floor));
+                self.load_floor_map(map_seed, floor);
+                if self.explore {
+                    self.tick_state = None;
+                    self.predicted_pos = None;
+                    self.predicted_time = None;
+                }
                 self.announcement = Some(message);
             }
             ServerPacket::ChatMessage {

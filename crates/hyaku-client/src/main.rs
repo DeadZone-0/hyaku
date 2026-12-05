@@ -29,6 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut class_idx = 0;
     let mut muted = false;
     let mut launch_local = false;
+    let mut explore = false;
     let mut auto_connect = false;
     let mut raid_floor = None;
 
@@ -47,6 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                        -c, --class <0-3>       Class selection (0: Blade, 1: Arcanist, 2: Ranger, 3: Architect)\n\
                        -l, --local             Connect to local development server (ws://127.0.0.1:3000/ws)\n\
                            --local-server      Launch and join an isolated local server\n\
+                           --explore          Open the local floor explorer
+\
                            --raid-floor <N>    Start a local solo raid on floor 10, 20, ... 100\n\
                            --connect           Join immediately with the selected name and class\n\
                            --mute              Turn off sound and ambience\n\
@@ -74,6 +77,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--mute" => muted = true,
             "--local-server" => launch_local = true,
+            "--explore" => {
+                explore = true;
+                launch_local = true;
+            }
             "--raid-floor" => {
                 raid_floor = Some(args.next()
                     .and_then(|floor| floor.parse::<u32>().ok())
@@ -119,8 +126,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if explore && raid_floor.is_some() {
+        return Err(io::Error::other("Use --explore or --raid-floor, one at a time").into());
+    }
+
     let local = if launch_local {
-        let server = local_server::LocalServer::start(raid_floor).await?;
+        let server = local_server::LocalServer::start(raid_floor, explore).await?;
         server_url = server.url.clone();
         auto_connect = true;
         Some(server)
@@ -149,7 +160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let app_result = run_app(&mut terminal, username, server_url, class_idx, sound, resume_key, auto_connect).await;
+    let app_result = run_app(&mut terminal, username, server_url, class_idx, sound, resume_key, auto_connect, explore).await;
 
     // 3. Terminal restoration
     disable_raw_mode()?;
@@ -179,8 +190,10 @@ async fn run_app(
     mut sound: Option<sound::Sound>,
     resume_key: Option<ResumeKey>,
     auto_connect: bool,
+    explore: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = AppState::new(username, server_url, class_idx);
+    app.explore = explore;
     if auto_connect {
         app.handle_key(event::KeyCode::Enter);
     }
